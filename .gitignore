@@ -1,0 +1,9 @@
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+# runtime secrets/state live in ~/.copilot365, never here
+token.txt
+template.json
+conversations.json
