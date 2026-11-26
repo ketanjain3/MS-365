@@ -43,6 +43,17 @@ def handle(frame, state):
         for m in frame["arguments"][0].get("messages") or []:
             if m.get("author") != "bot" or m.get("messageType") in SKIP_TYPES or "text" not in m:
                 continue
+            if m.get("messageType") == "GeneratedCode":
+                # code-interpreter run: the code itself is noise, but its stdout may carry <ask> requests
+                try:
+                    stdout = json.loads(m["text"]).get("stdout") or ""
+                except (ValueError, AttributeError):
+                    continue
+                seen = state.setdefault("code_runs", set())
+                if stdout and m.get("messageId") not in seen:
+                    seen.add(m.get("messageId"))
+                    return f"\n{stdout.strip()}\n"
+                continue
             text, prev = m["text"], state.get("text", "")
             state["text"] = text  # server sends the cumulative answer; emit only the new part
             return text[len(prev):] if text.startswith(prev) else "\n" + text

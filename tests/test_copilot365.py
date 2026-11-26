@@ -30,6 +30,23 @@ def test_frames():
     assert bad["error"] == "Throttled: slow down"
 
 
+def test_code_interpreter_frames():
+    # Shapes captured 2026-11-27: the code, then its result as JSON, then the chat reply echoing the output.
+    ask = '<ask>{"name": "read_file", "arguments": {"path": "README.md"}}</ask>'
+    run = json.dumps({"executedCode": "ask(...)", "status": "Success", "exitCode": 0, "stdout": ask + "\n", "stderr": ""})
+    upd = lambda m: {"type": 1, "target": "update", "arguments": [{"messages": [dict(m, author="bot")]}]}
+    frames = [upd({"messageType": "Progress", "contentType": "Code", "text": "Coding and executing"}),
+              upd({"messageId": "c1", "messageType": "GeneratedCode", "text": "```python\nask(...)\n```"}),
+              upd({"messageId": "c2", "messageType": "GeneratedCode", "text": run}),
+              upd({"messageId": "c2", "messageType": "GeneratedCode", "text": run}),  # resent: emitted once
+              upd({"messageId": "m", "text": "The code prints:\n" + ask})]
+    state = {}
+    out = "".join(handle(f, state) for f in frames)
+    assert out.count(ask) == 2 and "python" not in out, out
+    _, calls = srv.parse_tool_calls(out)
+    assert len(calls) == 1 and calls[0]["function"]["arguments"] == '{"path": "README.md"}', calls
+
+
 def test_request_building():
     tpl = {"path": "/m365Copilot/Chathub/a@b", "params": {"ConversationId": "c1", "source": "officeweb"},
            "chatArgs": {"clientInfo": {}, "message": {"author": "user", "text": "old"}}}
@@ -65,6 +82,18 @@ def test_http_bridge():
         assert json.loads(events[-2])["choices"][0]["finish_reason"] == "stop"
         assert json.loads(urllib.request.urlopen(base + "/models").read())["data"][0]["id"] == "copilot365"
 
+        # tool calls: Copilot's <tool_call> text comes back as OpenAI tool_calls, streamed and not
+        tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        srv.ask = lambda tpl, tok, text, conv=None: iter(['<tool_call>{"name": "read_file", ', '"arguments": {"path": "a"}}</tool_call>'])
+        full = json.loads(post({"messages": msgs, "tools": tools}))["choices"][0]
+        assert full["finish_reason"] == "tool_calls" and full["message"]["tool_calls"][0]["function"]["name"] == "read_file", full
+        events = [json.loads(l[6:]) for l in post({"messages": msgs, "tools": tools, "stream": True}).splitlines()
+                  if l.startswith("data: {")]
+        tc = [e["choices"][0]["delta"]["tool_calls"] for e in events if "tool_calls" in e["choices"][0]["delta"]]
+        assert tc[0][0]["index"] == 0 and tc[0][0]["function"]["arguments"] == '{"path": "a"}', events
+        assert events[-1]["choices"][0]["finish_reason"] == "tool_calls"
+        srv.ask = lambda tpl, tok, text, conv=None: (seen.append((text, conv)), iter(["Hel", "lo"]))[1]
+
         # pool empty -> shared conversation (None); reply text untouched
         srv.claim_conversation = lambda key: None
         full = json.loads(post({"model": "copilot365", "messages": msgs}))
@@ -89,9 +118,38 @@ def test_sessions_and_system_prompt():
     turn2 = turn1 + [{"role": "assistant", "content": "yo"}, {"role": "user", "content": "more"}]
     other = [{"role": "user", "content": "<current_datetime>t2</current_datetime> hi"}]
     assert srv.session_key(turn1) == srv.session_key(turn2) != srv.session_key(other)
-    assert srv.with_system_prompt(turn1, "hi") == "<system_instructions>\ns\n</system_instructions>\n\nhi"
-    assert srv.with_system_prompt(turn2, "more") == "more"
-    assert srv.with_system_prompt(other, "hi") == "hi"
+    assert srv.build_prompt(turn1) == "<system_instructions>\ns\n</system_instructions>\n\n<current_datetime>t1</current_datetime> hi"
+    assert srv.build_prompt(turn2) == "more"
+    assert srv.build_prompt(other) == other[0]["content"]
+
+
+def test_tools():
+    tools = [{"type": "function", "function": {"name": "read_file", "description": "Read a file",
+              "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}]
+    turn1 = [{"role": "system", "content": "be helpful"}, {"role": "user", "content": "fix bug"}]
+    p = srv.build_prompt(turn1, tools)
+    assert '"name":"read_file"' in p and 'ask("read_file", ...)' in p and "def ask(name, **arguments)" in p, p
+    assert "I do the hands-on work" in p and '{"name": name, "arguments": arguments}' in p, p
+    assert "be helpful" in p and p.endswith("My request:\nfix bug\n\n" + srv.KICKOFF) and "{" + "format}" not in p, p
+
+    call = {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a.py"}'}}
+    turn2 = turn1 + [{"role": "assistant", "content": None, "tool_calls": [call]},
+                     {"role": "tool", "tool_call_id": "call_1", "content": "print(1)"}]
+    p = srv.build_prompt(turn2, tools)
+    assert p.startswith('I did "read_file". Here is what I got:\n<result>\nprint(1)\n</result>') and p.endswith(srv.REMINDER_NATIVE), p
+    assert "be helpful" not in p  # system prompt only on the first turn
+
+    # text-format agents (Cline XML tools): framing on turn 1, reminder later, no native tool list
+    cline = [{"role": "system", "content": "TOOL USE: <read_file><path>x</path></read_file>"}, {"role": "user", "content": "go"}]
+    p = srv.build_prompt(cline)
+    assert srv.TEXT_FORMAT in p and "<tools>" not in p
+    assert srv.build_prompt(cline + [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "result"}]).endswith(srv.REMINDER_TEXT)
+
+    text, calls = srv.parse_tool_calls('Reading it.\n```\n<tool_call>{"name": "read_file", "arguments": {"path": "a.py"}}</tool_call>\n```')
+    assert text == "Reading it." and calls[0]["function"] == {"name": "read_file", "arguments": '{"path": "a.py"}'}, (text, calls)
+    assert srv.parse_tool_calls('<ask>{"name": "x", "arguments": {}}</ask>')[1][0]["function"]["name"] == "x"
+    assert srv.parse_tool_calls("plain answer") == ("plain answer", [])
+    assert srv.parse_tool_calls("<tool_call>not json</tool_call>") == ("<tool_call>not json</tool_call>", [])
 
 
 def test_pool_and_import():

@@ -64,7 +64,7 @@ def cmd_import(args):
     print(import_capture(raw))
 
 
-def cmd_status(args):
+def cmd_status(_args):
     h = home()
     tok = h / "token.txt"
     print(f"data dir:   {h}")
@@ -96,6 +96,10 @@ def main(argv=None):
     s = sub.add_parser("setup-vscode", help="register the Copilot 365 model in VS Code")
     s.add_argument("--port", type=int, default=DEFAULT_PORT)
     sub.add_parser("status", help="show token / template / pool state")
+    s = sub.add_parser("login", help="sign in to Copilot in the app's own browser window and capture a token")
+    s.add_argument("--new-chats", type=int, default=0, metavar="N", help="also create N conversations for the pool")
+    s = sub.add_parser("refresh", help="capture a fresh token in the background (needs a prior login)")
+    s.add_argument("--new-chats", type=int, default=0, metavar="N", help="also create N conversations for the pool")
 
     args = p.parse_args(argv)
     try:
@@ -112,6 +116,11 @@ def main(argv=None):
             print(f"registered model 'Copilot 365' in {setup_vscode(args.port)}")
         elif args.cmd == "status":
             cmd_status(args)
+        elif args.cmd in ("login", "refresh"):
+            from .browser import refresh
+            if args.cmd == "login":
+                print("A browser window will open; sign in to Copilot there if asked (5 min timeout).")
+            print(refresh(headed=args.cmd == "login", new_chats=args.new_chats))
     except NotConfigured as e:
         sys.exit(f"copilot365: {e}")
     except (KeyboardInterrupt, EOFError):
