@@ -39,7 +39,7 @@ Write-Host @'
 Installed. Next steps:
   1. copilot365 capture-script | clip
      Open https://copilot.cloud.microsoft/chat in your browser, press F12, paste into the Console.
-     Send a message (optionally click "New chat" + send a message a few times, one per VS Code chat you want).
+     Run in the Console:  await __copilotNewChats(10)   (creates 10 chats = 10 sessions for the pool)
      Then run in the Console:  copy(__copilotCapture)
   2. Get-Clipboard | copilot365 import
   3. copilot365 serve

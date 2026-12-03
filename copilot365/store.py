@@ -8,6 +8,7 @@ started in the browser and imported (capture.js). Each client session claims one
 """
 import json
 import os
+import time
 from pathlib import Path
 
 
@@ -59,10 +60,22 @@ def claim_conversation(key):
     return conv
 
 
-def add_free_conversations(ids, exclude=()):
-    """Add captured conversation ids to the pool, skipping known/excluded ones. Returns count added."""
+def recycle_conversation(key, last_used, idle_s):
+    """Pool empty: give session `key` the conversation of the session idle longest (last_used(k) at least idle_s ago);
+    that session loses it. None if every session is busy. Not thread-safe; callers serialize."""
     pool = read_pool()
-    known = set(pool["free"]) | set(pool["sessions"].values()) | set(exclude)
+    idle = [k for k in pool["sessions"] if time.time() - last_used(k) >= idle_s]
+    if not idle:
+        return None
+    pool["sessions"][key] = conv = pool["sessions"].pop(min(idle, key=last_used))
+    _write_pool(pool)
+    return conv
+
+
+def add_free_conversations(ids):
+    """Add captured conversation ids to the pool, skipping known ones. Returns count added."""
+    pool = read_pool()
+    known = set(pool["free"]) | set(pool["sessions"].values())
     new = [c for c in dict.fromkeys(ids) if c and c not in known]
     pool["free"] += new
     _write_pool(pool)
@@ -80,6 +93,5 @@ def import_capture(raw):
         raise NotConfigured("capture is empty: send a message in the Copilot page after pasting capture.js")
     _write(home() / "template.json", json.dumps(tpl, indent=1))
     _write(home() / "token.txt", token)
-    shared = tpl["params"].get("ConversationId")
-    added = add_free_conversations(data.get("conversations", []), exclude=[shared])
+    added = add_free_conversations(data.get("conversations", []))
     return f"saved token + template to {home()}; {added} new conversation(s) pooled, {len(read_pool()['free'])} free"

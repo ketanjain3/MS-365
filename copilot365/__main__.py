@@ -46,8 +46,10 @@ def cmd_chat(args):
     tpl, token = load()
     system = Path(args.system).read_text("utf-8").strip() if args.system else ""
     conv = claim_conversation(f"cli-{uuid.uuid4()}")  # each CLI run is its own session
-    note = "" if conv else " (pool empty - using the shared conversation)"
-    print(f"conversation {conv or tpl['params'].get('ConversationId')}{note} - empty line to quit")
+    if conv is None:
+        from .server import POOL_EMPTY
+        raise NotConfigured(POOL_EMPTY)
+    print(f"conversation {conv} - empty line to quit")
     while text := input("> ").strip():
         # ponytail: client-side "system prompt" = prefix on every turn; Microsoft's own prompt still takes precedence
         prompt = f"<system_instructions>\n{system}\n</system_instructions>\n\n{text}" if system else text
@@ -80,6 +82,14 @@ def cmd_status(_args):
     print(f"pool:       {len(pool['free'])} free, {len(pool['sessions'])} in use")
 
 
+def cmd_instructions(args):
+    from .server import instructions_path, probe_instructions
+    p = instructions_path()
+    if args.refresh or not p.exists():
+        probe_instructions(*load())
+    print(f"{p.read_text('utf-8')}\n\n(cached in {p}; Copilot's own unverified description - --refresh to re-ask)")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="copilot365", description="Use Microsoft 365 Copilot as the model behind VS Code Copilot Chat.")
     p.add_argument("--version", action="version", version=__version__)
@@ -96,10 +106,8 @@ def main(argv=None):
     s = sub.add_parser("setup-vscode", help="register the Copilot 365 model in VS Code")
     s.add_argument("--port", type=int, default=DEFAULT_PORT)
     sub.add_parser("status", help="show token / template / pool state")
-    s = sub.add_parser("login", help="sign in to Copilot in the app's own browser window and capture a token")
-    s.add_argument("--new-chats", type=int, default=0, metavar="N", help="also create N conversations for the pool")
-    s = sub.add_parser("refresh", help="capture a fresh token in the background (needs a prior login)")
-    s.add_argument("--new-chats", type=int, default=0, metavar="N", help="also create N conversations for the pool")
+    s = sub.add_parser("instructions", help="ask Copilot to describe its hidden instructions (cached; shown in /convo)")
+    s.add_argument("--refresh", action="store_true", help="ask again instead of using the cached answer")
 
     args = p.parse_args(argv)
     try:
@@ -116,11 +124,8 @@ def main(argv=None):
             print(f"registered model 'Copilot 365' in {setup_vscode(args.port)}")
         elif args.cmd == "status":
             cmd_status(args)
-        elif args.cmd in ("login", "refresh"):
-            from .browser import refresh
-            if args.cmd == "login":
-                print("A browser window will open; sign in to Copilot there if asked (5 min timeout).")
-            print(refresh(headed=args.cmd == "login", new_chats=args.new_chats))
+        elif args.cmd == "instructions":
+            cmd_instructions(args)
     except NotConfigured as e:
         sys.exit(f"copilot365: {e}")
     except (KeyboardInterrupt, EOFError):

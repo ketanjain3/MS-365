@@ -16,11 +16,9 @@ class CopilotError(RuntimeError):
     pass
 
 
-def build_url(tpl, token, sid, conversation=None):
-    params = dict(tpl["params"], chatsessionid=sid.hex, clientrequestid=sid.hex,
+def build_url(tpl, token, sid, conversation):
+    params = dict(tpl["params"], chatsessionid=sid.hex, clientrequestid=sid.hex, ConversationId=conversation,
                   **{"X-SessionId": str(sid), "access_token": token})
-    if conversation:
-        params["ConversationId"] = conversation
     return f"{HOST}{tpl['path']}?{urlencode(params)}"
 
 
@@ -71,9 +69,9 @@ def handle(frame, state):
     return ""
 
 
-def ask(tpl, token, text, conversation=None):
+def ask(tpl, token, text, conversation):
     """Yield answer text deltas for one turn. Raises CopilotError on failure.
-    conversation: Copilot ConversationId to continue (default: the template's shared one)."""
+    conversation: Copilot ConversationId to continue (from the pool)."""
     sid = uuid.uuid4()
     try:
         ws = connect(build_url(tpl, token, sid, conversation), origin=ORIGIN, max_size=None, open_timeout=30)
